@@ -1,5 +1,9 @@
 # Reorder Talent Loadouts Changelog
 
+## Unreleased
+
+- Updated for World of Warcraft: Midnight (12.1.7).
+
 ## v1.10.1
 - Saved loadout positions are kept when the game briefly cannot report a loadout's name (for example right after a patch or server transfer), instead of losing the name needed to restore them later.
 - A name-based recovery no longer discards a loadout's saved position while the game's loadout list is temporarily unreadable.
