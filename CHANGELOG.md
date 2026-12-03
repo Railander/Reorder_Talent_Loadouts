@@ -1,6 +1,6 @@
 # Reorder Talent Loadouts Changelog
 
-## Unreleased
+## v1.10.2
 
 - Updated for World of Warcraft: Midnight (12.1.7).
 
