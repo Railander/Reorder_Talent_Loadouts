@@ -134,13 +134,7 @@ local ScheduleReconcile; -- forward declaration (used by ReconcileInner deferral
 -- Utility Functions
 -- ----------------------------------------------------------------------------
 
-function ns.GetPlayerKey()
-    if UnitGUID then
-        local guid = UnitGUID("player");
-        if guid and guid ~= "" then
-            return guid;
-        end
-    end
+local function GetNameRealmKey()
     if UnitName and GetRealmName then
         local name = UnitName("player");
         local realm = GetRealmName();
@@ -148,7 +142,17 @@ function ns.GetPlayerKey()
             return name .. "-" .. realm;
         end
     end
-    return "DefaultPlayer";
+    return nil;
+end
+
+function ns.GetPlayerKey()
+    if UnitGUID then
+        local guid = UnitGUID("player");
+        if guid and guid ~= "" then
+            return guid;
+        end
+    end
+    return GetNameRealmKey() or "DefaultPlayer";
 end
 
 function ns.ArraysEqual(a, b)
@@ -226,17 +230,11 @@ function ns.GetSavedOrder(playerKey, specID)
         end
     end
     -- Fallback: check Name-Realm if playerKey was GUID or vice-versa
-    if UnitName and GetRealmName then
-        local name = UnitName("player");
-        local realm = GetRealmName();
-        if name and realm and name ~= "" and realm ~= "" then
-            local altKey = name .. "-" .. realm;
-            if altKey ~= playerKey then
-                local alt = AsOrderEntry(ReorderTalentLoadoutsDB[altKey], specID);
-                if alt then
-                    return alt;
-                end
-            end
+    local altKey = GetNameRealmKey();
+    if altKey and altKey ~= playerKey then
+        local alt = AsOrderEntry(ReorderTalentLoadoutsDB[altKey], specID);
+        if alt then
+            return alt;
         end
     end
     return nil;
@@ -753,8 +751,15 @@ local function UpdateDragInner()
     else
         local curX, curY = GetCursorPosition();
         local scale = UIParent and UIParent:GetEffectiveScale() or 1;
-        cursorX = curX / scale;
-        cursorY = curY / scale;
+        if curX and curY and scale and scale > 0 then
+            cursorX = curX / scale;
+            cursorY = curY / scale;
+        end
+    end
+    if not cursorX or not cursorY then
+        if insertionLine then insertionLine:Hide(); end
+        currentDropTargetIndex = nil;
+        return;
     end
 
     local totalButtons = #trackedButtons;
@@ -973,6 +978,9 @@ local function OnRowMouseDown(self, mouseButton)
         -- Read the cursor before arming anything: a failed read must leave no
         -- half-armed gesture behind.
         local x, y = GetCursorPosition();
+        if not x or not y then
+            return;
+        end
         potentialDrag = true;
         ArmDragPump();
         dragSourceButton = self;
@@ -1199,8 +1207,8 @@ ns.OnRefreshLoadoutOptions = OnRefreshLoadoutOptions;
 -- marked objects -- not wholesale execution bans. Nothing this addon touches can
 -- be secret-marked: menu buttons are plain loadout rows, config IDs are plain
 -- numbers, and no unit/combat/aura data is ingested. Every operation therefore
--- attempts blindly under any restriction state; a refusal errors LOUDLY through
--- SafeInvoke (Bugsack) instead of hiding in a queue nobody reports.
+-- attempts blindly under any restriction state; a refusal errors loudly
+-- through SafeInvoke instead of hiding in a queue nobody reports.
 --
 -- Reconciliation only ever writes plain data:
 --   * missing ground-truth loadouts are appended (merge-only, never removed),
@@ -1311,14 +1319,9 @@ local function ClearSavedOrder(playerKey, specID)
     if type(ReorderTalentLoadoutsDB[playerKey]) == "table" then
         ReorderTalentLoadoutsDB[playerKey][specID] = nil;
     end
-    if UnitName and GetRealmName then
-        local name, realm = UnitName("player"), GetRealmName();
-        if name and realm and name ~= "" and realm ~= "" then
-            local altKey = name .. "-" .. realm;
-            if altKey ~= playerKey and type(ReorderTalentLoadoutsDB[altKey]) == "table" then
-                ReorderTalentLoadoutsDB[altKey][specID] = nil;
-            end
-        end
+    local altKey = GetNameRealmKey();
+    if altKey and altKey ~= playerKey and type(ReorderTalentLoadoutsDB[altKey]) == "table" then
+        ReorderTalentLoadoutsDB[altKey][specID] = nil;
     end
 end
 
@@ -1362,10 +1365,6 @@ end
 -- Reset Button
 -- ----------------------------------------------------------------------------
 
-local function ddOpen(dropdown)
-    return dropdown and dropdown.IsMenuOpen and dropdown:IsMenuOpen();
-end
-
 -- The button only makes sense when the current spec's order deviates from default:
 -- a saved order exists AND the shown list differs from Blizzard's own order (a drag
 -- back to the default arrangement leaves nothing to reset).
@@ -1399,7 +1398,7 @@ UpdateResetButton = function()
     local talentsFrame = GetTalentsFrame();
     local loadSystem = talentsFrame and talentsFrame.LoadSystem;
     local dropdown = loadSystem and loadSystem.GetDropdown and loadSystem:GetDropdown();
-    if ddOpen(dropdown) and IsCustomOrderActive(talentsFrame, loadSystem) then
+    if IsDropdownOpen(dropdown) and IsCustomOrderActive(talentsFrame, loadSystem) then
         resetButton:Show();
     else
         resetButton:Hide();
@@ -1426,8 +1425,10 @@ local function CreateResetButton(talentsFrame, dropdown)
         btn:SetHighlightAtlas("talents-button-undo", "ADD");
         if btn.GetHighlightTexture then
             local highlight = btn:GetHighlightTexture();
-            highlight:SetPoint("TOPLEFT", btn.Icon, "TOPLEFT");
-            highlight:SetPoint("BOTTOMRIGHT", btn.Icon, "BOTTOMRIGHT");
+            if highlight and btn.Icon then
+                highlight:SetPoint("TOPLEFT", btn.Icon, "TOPLEFT");
+                highlight:SetPoint("BOTTOMRIGHT", btn.Icon, "BOTTOMRIGHT");
+            end
         end
     end
     btn:SetPoint("RIGHT", dropdown, "LEFT", -6, 0);
@@ -1446,12 +1447,12 @@ local function CreateResetButton(talentsFrame, dropdown)
         -- Scheduled regardless of the reset's success: the outside press already
         -- closed the menu, and leaving it closed is worse than an unapplied reset.
         if C_Timer and C_Timer.After then
-            C_Timer.After(0, function()
+            pcall(C_Timer.After, 0, function()
                 SafeInvoke("resetReopen", function()
                     local tf = GetTalentsFrame();
                     local ls = tf and tf.LoadSystem;
                     local dd = ls and ls.GetDropdown and ls:GetDropdown();
-                    if not ddOpen(dd) and dd and dd.OpenMenu
+                    if not IsDropdownOpen(dd) and dd and dd.OpenMenu
                         and (not dd.IsShown or dd:IsShown()) then
                         SecureCall(dd.OpenMenu, dd);
                     end
@@ -1527,7 +1528,7 @@ EnsureChrome = function(talentsFrame)
                     -- schedule; a refused timer would leave the button visible
                     -- next to a closed dropdown until the next refresh.
                     local scheduled = pcall(C_Timer.After, 0, function()
-                        if resetButton and not ddOpen(dropdown) then
+                        if resetButton and not IsDropdownOpen(dropdown) then
                             resetButton:Hide();
                         end
                     end);
@@ -1595,7 +1596,7 @@ end
 -- the gate: enforcement bites only where secrets flowed into marked objects
 -- (unit/combat/aura data). Nothing here can be marked -- plain loadout rows,
 -- plain config-ID numbers, own frames -- so setup installs unconditionally. If
--- the engine ever refuses, it errors LOUDLY through SafeInvoke (Bugsack) instead
+-- the engine ever refuses, it errors loudly through SafeInvoke instead
 -- of deferring into a queue nobody reports.
 
 local RegisterAddonEvents; -- forward declaration: assigned after the event frame exists
@@ -1618,9 +1619,8 @@ local function IsAddOnLoadedSafe(addonName)
     if C_AddOns and C_AddOns.IsAddOnLoaded then
         return C_AddOns.IsAddOnLoaded(addonName);
     end
-    -- No bare IsAddOnLoaded fallback: 12.1.5 documents the name only as
-    -- C_AddOns.IsAddOnLoaded and the client has no such global (the dump's own
-    -- FrameXML never reads one).
+    -- No bare IsAddOnLoaded fallback: only C_AddOns.IsAddOnLoaded exists on
+    -- modern clients.
     return false;
 end
 
@@ -1646,7 +1646,7 @@ local function OnAddonEvent(self, event, arg1, arg2)
             -- never move.
             if C_Timer and C_Timer.After then
                 for _, delay in ipairs({ 5, 15, 30 }) do
-                    C_Timer.After(delay, ns.Reconcile);
+                    pcall(C_Timer.After, delay, ns.Reconcile);
                 end
             end
         else
@@ -1685,11 +1685,13 @@ local function OnAddonUpdate(self, elapsed)
     if potentialDrag and not isDragging then
         if IsMouseButtonDown and IsMouseButtonDown("LeftButton") then
             local curX, curY = GetCursorPosition();
-            local dx = curX - dragStartX;
-            local dy = curY - dragStartY;
-            -- Threshold of 5 pixels to initiate drag
-            if (dx * dx + dy * dy) > 25 then
-                ns.StartDrag(dragSourceButton);
+            if curX and curY and dragStartX and dragStartY then
+                local dx = curX - dragStartX;
+                local dy = curY - dragStartY;
+                -- Threshold of 5 pixels to initiate drag
+                if (dx * dx + dy * dy) > 25 then
+                    ns.StartDrag(dragSourceButton);
+                end
             end
         else
             potentialDrag = false;

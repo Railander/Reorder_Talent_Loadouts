@@ -1,5 +1,10 @@
 # Reorder Talent Loadouts Changelog
 
+## v1.10.3
+
+- Fixed: an unreadable mouse position during a drag can no longer cause an error while reordering loadouts.
+- Fixed: a rare error when updating the reset button highlight if its icon is unavailable.
+
 ## v1.10.2
 
 - Updated for World of Warcraft: Midnight (12.1.7).
