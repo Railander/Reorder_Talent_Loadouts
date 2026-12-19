@@ -1,5 +1,9 @@
 # Reorder Talent Loadouts Changelog
 
+## v1.10.4
+
+- Fixed: if the talent loadout dropdown only partially initializes on first load, retrying now completes setup cleanly without duplicating dropdown behavior.
+
 ## v1.10.3
 
 - Fixed: an unreadable mouse position during a drag can no longer cause an error while reordering loadouts.

@@ -109,6 +109,7 @@ end
 local isDragging = false;
 local potentialDrag = false;
 local justFinishedDragging = false;
+local dragEndGen = 0; -- invalidates stale 0.2s click-suppress timers across rapid drags
 local dragSourceConfigID = nil;
 local dragSourceButton = nil;
 local dragStartX, dragStartY = 0, 0;
@@ -118,7 +119,8 @@ local hookedButtons = setmetatable({}, { __mode = "k" }); -- pooled buttons that
 local insertionLine = nil;
 local resetButton = nil;
 local paneHooked = false;
-local menuCallbacksInstalled = false;
+local menuOpenCallbackInstalled = false;
+local menuCloseCallbackInstalled = false;
 -- The talent frame/load system of the menu currently being generated. Used as a
 -- fallback when a pooled button's parent chain is unavailable (e.g. during
 -- release, after the menu description is gone).
@@ -187,7 +189,7 @@ end
 local function CompactOrder(order)
     local keys, maxIndex = {}, 0;
     for key in pairs(order) do
-        if type(key) == "number" and key >= 1 and key == math.floor(key) then
+        if type(key) == "number" and key >= 1 and key ~= math.huge and key == math.floor(key) then
             table.insert(keys, key);
             if key > maxIndex then maxIndex = key; end
         end
@@ -756,7 +758,9 @@ local function UpdateDragInner()
             cursorY = curY / scale;
         end
     end
-    if not cursorX or not cursorY then
+    if not cursorX or not cursorY
+       or cursorX ~= cursorX or cursorY ~= cursorY
+       or math.abs(cursorX) == math.huge or math.abs(cursorY) == math.huge then
         if insertionLine then insertionLine:Hide(); end
         currentDropTargetIndex = nil;
         return;
@@ -774,7 +778,7 @@ local function UpdateDragInner()
     local lastBtn = trackedButtons[totalButtons].button;
     local bLeft, bBottom, bWidth, bHeight = firstBtn:GetRect();
     local lastBottom = select(2, lastBtn:GetRect());
-    if not bLeft or not lastBottom then
+    if not (bLeft and bBottom and bWidth and bHeight and lastBottom) then
         insertionLine:Hide();
         currentDropTargetIndex = nil;
         return;
@@ -841,19 +845,25 @@ local function EndGesture()
     dragSourceConfigID = nil;
     currentDropTargetIndex = nil;
 
-    -- Suppress click selection/sound for a brief moment after releasing.
-    -- Fail-open: the guard window must end even if the client refuses the timer;
-    -- a stuck flag would refuse every loadout click until /reload.
-    justFinishedDragging = true;
-    if C_Timer and C_Timer.After then
-        local scheduled = pcall(C_Timer.After, 0.2, function()
-            justFinishedDragging = false;
-        end);
-        if not scheduled then
+    -- Suppress click selection/sound for a brief moment after releasing a real
+    -- drag. Fail-open: the guard window must end even if the client refuses the
+    -- timer; a stuck flag would refuse every loadout click until /reload.
+    if result.wasDragging then
+        dragEndGen = dragEndGen + 1;
+        local gen = dragEndGen;
+        justFinishedDragging = true;
+        if C_Timer and C_Timer.After then
+            local scheduled = pcall(C_Timer.After, 0.2, function()
+                if dragEndGen == gen then
+                    justFinishedDragging = false;
+                end
+            end);
+            if not scheduled then
+                justFinishedDragging = false;
+            end
+        else
             justFinishedDragging = false;
         end
-    else
-        justFinishedDragging = false;
     end
 
     if insertionLine then insertionLine:Hide(); end
@@ -1502,44 +1512,54 @@ EnsureChrome = function(talentsFrame)
     -- creation, so a dropdown OnShow would never fire). Sorting here happens
     -- before the user can open the menu.
     if not paneHooked then
-        paneHooked = true;
         if talentsFrame.HookScript then
             talentsFrame:HookScript("OnShow", function()
                 ns.Reconcile();
             end);
         end
+        paneHooked = true;
     end
 
     -- Visibility is fully derived: menu open AND a non-default saved order exists.
-    if not menuCallbacksInstalled and dropdown.RegisterCallback and DropdownButtonMixin and DropdownButtonMixin.Event then
-        menuCallbacksInstalled = true;
-        pcall(dropdown.RegisterCallback, dropdown, DropdownButtonMixin.Event.OnMenuOpen, function()
-            -- Fail-open: this runs inside Blizzard's OpenMenu; a throw here would
-            -- abort the dropdown's own open path.
-            SafeInvoke("resetOnOpen", UpdateResetButton);
-        end);
-        pcall(dropdown.RegisterCallback, dropdown, DropdownButtonMixin.Event.OnMenuClose, function()
-            -- Hidden next frame: visually instant, but still ordered after the current
-            -- input dispatch so a press landing on the button as the menu closes (outside
-            -- click) always reaches the button's OnMouseDown first (reset happens on press).
-            SafeInvoke("resetOnClose", function()
-                if C_Timer and C_Timer.After then
-                    -- Fail-open: the hide must not depend on a successful
-                    -- schedule; a refused timer would leave the button visible
-                    -- next to a closed dropdown until the next refresh.
-                    local scheduled = pcall(C_Timer.After, 0, function()
-                        if resetButton and not IsDropdownOpen(dropdown) then
+    if (not menuOpenCallbackInstalled or not menuCloseCallbackInstalled)
+        and dropdown.RegisterCallback and DropdownButtonMixin and DropdownButtonMixin.Event then
+        if not menuOpenCallbackInstalled then
+            local okOpen = pcall(dropdown.RegisterCallback, dropdown, DropdownButtonMixin.Event.OnMenuOpen, function()
+                -- Fail-open: this runs inside Blizzard's OpenMenu; a throw here would
+                -- abort the dropdown's own open path.
+                SafeInvoke("resetOnOpen", UpdateResetButton);
+            end);
+            if okOpen then
+                menuOpenCallbackInstalled = true;
+            end
+        end
+        if not menuCloseCallbackInstalled then
+            local okClose = pcall(dropdown.RegisterCallback, dropdown, DropdownButtonMixin.Event.OnMenuClose, function()
+                -- Hidden next frame: visually instant, but still ordered after the current
+                -- input dispatch so a press landing on the button as the menu closes (outside
+                -- click) always reaches the button's OnMouseDown first (reset happens on press).
+                SafeInvoke("resetOnClose", function()
+                    if C_Timer and C_Timer.After then
+                        -- Fail-open: the hide must not depend on a successful
+                        -- schedule; a refused timer would leave the button visible
+                        -- next to a closed dropdown until the next refresh.
+                        local scheduled = pcall(C_Timer.After, 0, function()
+                            if resetButton and not IsDropdownOpen(dropdown) then
+                                resetButton:Hide();
+                            end
+                        end);
+                        if not scheduled and resetButton then
                             resetButton:Hide();
                         end
-                    end);
-                    if not scheduled and resetButton then
+                    elseif resetButton then
                         resetButton:Hide();
                     end
-                elseif resetButton then
-                    resetButton:Hide();
-                end
+                end);
             end);
-        end);
+            if okClose then
+                menuCloseCallbackInstalled = true;
+            end
+        end
     end
 
     UpdateResetButton();
@@ -1580,7 +1600,8 @@ ns.InitializeTalentHooks = InitializeTalentHooks;
 ns._ResetHookStateForTest = function() -- internal seam: re-run installation
     hooksInstalled = false;
     paneHooked = false;
-    menuCallbacksInstalled = false;
+    menuOpenCallbackInstalled = false;
+    menuCloseCallbackInstalled = false;
     -- Pending timers and once-per-scope error reports must not leak across a
     -- re-installation (a captured timer that never runs would silence later
     -- refresh/reconcile; a consumed error scope would hide a later failure).
@@ -1695,6 +1716,8 @@ local function OnAddonUpdate(self, elapsed)
             end
         else
             potentialDrag = false;
+            dragSourceButton = nil;
+            dragSourceConfigID = nil;
         end
     end
 
