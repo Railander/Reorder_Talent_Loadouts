@@ -661,9 +661,9 @@ end
 -- another's, and a lost timer must not latch the whole session off.
 local refreshPending = setmetatable({}, { __mode = "k" });
 
-local function RefreshDropdownSoon(dropdown)
+local function RefreshDropdownSoon(dropdown, allowNotYetOpen)
     if not dropdown or refreshPending[dropdown] then return end
-    if not IsDropdownOpen(dropdown) then return end
+    if not allowNotYetOpen and not IsDropdownOpen(dropdown) then return end
     if not (dropdown.CloseMenu and dropdown.OpenMenu) then return end
     if not (C_Timer and C_Timer.After) then return end
 
@@ -1099,7 +1099,14 @@ local function OnModifyTalentMenuInner(ownerRegion, rootDescription, contextData
         SafeInvoke("chrome", EnsureChrome, talentsFrame);
         -- Blizzard invokes ModifyMenu callbacks under securecallfunction; the
         -- callback only performs data-level writes either way (no frame method).
-        ns.OnRefreshLoadoutOptions(talentsFrame);
+        -- If Blizzard repopulated possibleSelections in default order before
+        -- the menu opened, GenerateMenu already built rootDescription from the
+        -- unsorted list; schedule a next-frame refresh so the open menu matches
+        -- the newly sorted possibleSelections (IsMenuOpen is still false until
+        -- OpenMenu finishes assigning self.menu, so allowNotYetOpen = true).
+        if ns.OnRefreshLoadoutOptions(talentsFrame) then
+            RefreshDropdownSoon(GetDropdown(loadSystem), true);
+        end
     end
     activeLoadSystem = loadSystem;
 
