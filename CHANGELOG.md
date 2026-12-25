@@ -1,6 +1,6 @@
 # Reorder Talent Loadouts Changelog
 
-## Unreleased
+## v1.10.5
 
 - Fixed: opening the talent loadout dropdown right after the game resets the list order now refreshes the menu immediately instead of showing the unsorted order until reopened.
 
